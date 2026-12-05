@@ -1,0 +1,273 @@
+diff --git a/Dockerfile b/Dockerfile
+index 165c41f..5076498 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -50,6 +50,8 @@ RUN set -- $(awk -v target="linux/$TARGETARCH" '$1 == target { print $2, $3, $4;
+ 
+ # 运行镜像：Next.js 对外监听 3000，Go 只在容器内部监听 8080。
+ FROM node:22-bookworm-slim
++ARG TUYOU_BUILD=dev
++ENV TUYOU_BUILD=$TUYOU_BUILD
+ 
+ WORKDIR /app
+ COPY VERSION /app/VERSION
+diff --git a/handler/studio_update.go b/handler/studio_update.go
+new file mode 100644
+index 0000000..aee7698
+--- /dev/null
++++ b/handler/studio_update.go
+@@ -0,0 +1,45 @@
++package handler
++
++import (
++	"errors"
++	"net/http"
++	"os"
++	"strings"
++)
++
++const updateState = "/run/tuyou-update/state/"
++const updateInbox = "/run/tuyou-update/inbox/"
++
++func StudioUpdateStatus(w http.ResponseWriter, r *http.Request) {
++	w.Header().Set("Cache-Control", "no-store")
++	read := func(name string) string {
++		data, _ := os.ReadFile(updateState + name)
++		return strings.TrimSpace(string(data))
++	}
++	_, err := os.Stat(updateState + "status")
++	OK(w, map[string]any{
++		"ready": err == nil, "current": os.Getenv("TUYOU_BUILD"),
++		"latest": read("latest"), "status": read("status"),
++	})
++}
++
++func StudioUpdateRequest(w http.ResponseWriter, r *http.Request) {
++	action := r.URL.Query().Get("action")
++	if action != "check" && action != "upgrade" {
++		FailWithStatus(w, http.StatusBadRequest, "无效操作")
++		return
++	}
++	if _, err := os.Stat(updateState + "status"); err != nil {
++		FailWithStatus(w, http.StatusServiceUnavailable, "请先在旧机安装升级服务")
++		return
++	}
++	f, err := os.OpenFile(updateInbox+action, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
++	if err != nil && !errors.Is(err, os.ErrExist) {
++		FailWithStatus(w, http.StatusServiceUnavailable, "升级服务不可用")
++		return
++	}
++	if err == nil {
++		_ = f.Close()
++	}
++	OK(w, true)
++}
+diff --git a/router/router.go b/router/router.go
+index 1fe9ebd..8e74982 100644
+--- a/router/router.go
++++ b/router/router.go
+@@ -139,6 +139,8 @@ func New() *gin.Engine {
+ 	api.POST("/admin/login", gin.WrapF(handler.AdminLogin))
+ 
+ 	admin := api.Group("/admin", middleware.AdminAuth)
++	admin.GET("/studio-update", gin.WrapF(handler.StudioUpdateStatus))
++	admin.POST("/studio-update", gin.WrapF(handler.StudioUpdateRequest))
+ 	admin.GET("/users", gin.WrapF(handler.AdminUsers))
+ 	admin.POST("/users", gin.WrapF(handler.AdminSaveUser))
+ 	admin.POST("/users/:id/credits", func(c *gin.Context) {
+diff --git a/web/src/app/(admin)/admin/layout.tsx b/web/src/app/(admin)/admin/layout.tsx
+index 6558c3f..1567e93 100644
+--- a/web/src/app/(admin)/admin/layout.tsx
++++ b/web/src/app/(admin)/admin/layout.tsx
+@@ -19,6 +19,7 @@ const adminMenus = [
+     { key: "/admin/skills", icon: <ToolOutlined />, label: "Skill 管理" },
+     { key: "/admin/assets", icon: <PictureOutlined />, label: "素材库" },
+     { key: "/admin/settings", icon: <SettingOutlined />, label: "系统设置" },
++    { key: "/admin/update", icon: <ToolOutlined />, label: "版本升级" },
+ ];
+ 
+ export default function AdminLayout({ children }: { children: ReactNode }) {
+@@ -43,7 +44,7 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
+                   ? "/admin/credit-logs"
+                   : pathname.startsWith("/admin/users")
+                     ? "/admin/users"
+-                    : "";
++                    : pathname === "/admin/update" ? pathname : "";
+     const pageTitle = pathname.startsWith("/admin/settings") ? "系统设置" : pathname.startsWith("/admin/assets") ? "素材库管理" : pathname.startsWith("/admin/skills") ? "Skill 管理" : pathname.startsWith("/admin/prompts") ? "提示词管理" : pathname.startsWith("/admin/ai-logs") ? "AI 日志" : pathname.startsWith("/admin/credit-logs") ? "算力点日志" : "用户管理";
+ 
+     useEffect(() => {
+@@ -102,7 +103,7 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
+                     style={{ display: "flex", alignItems: "center", justifyContent: "space-between", height: adminLayoutStyle.headerHeight, padding: "0 24px", background: antToken.colorBgContainer, borderBottom: `1px solid ${antToken.colorBorder}` }}
+                 >
+                     <Typography.Title level={5} style={{ margin: 0 }}>
+-                        {pageTitle}
++                        {pathname === "/admin/update" ? "版本升级" : pageTitle}
+                     </Typography.Title>
+                     <Flex align="center" gap={4}>
+                         <UserStatusActions showConfig={false} />
+diff --git a/web/src/app/(admin)/admin/update/page.tsx b/web/src/app/(admin)/admin/update/page.tsx
+new file mode 100644
+index 0000000..8daed94
+--- /dev/null
++++ b/web/src/app/(admin)/admin/update/page.tsx
+@@ -0,0 +1,42 @@
++"use client";
++
++import { Button, Card, Flex, Typography } from "antd";
++import { useMutation, useQuery } from "@tanstack/react-query";
++import { useUserStore } from "@/stores/use-user-store";
++import { fetchUpdateStatus, requestUpdate } from "@/services/api/studio-update";
++
++export default function StudioUpdatePage() {
++    const token = useUserStore((s) => s.token);
++    const status = useQuery({
++        queryKey: ["studio-update", token],
++        queryFn: () => fetchUpdateStatus(token),
++        enabled: Boolean(token),
++        refetchInterval: 4000,
++        retry: false,
++    });
++    const action = useMutation({
++        mutationFn: (mode: "check" | "upgrade") => requestUpdate(token, mode),
++        onSuccess: () => { void status.refetch(); },
++    });
++    const info = status.data;
++    const busy = action.isPending || info?.status.startsWith("进行中");
++    return (
++        <main className="p-3 md:p-6">
++            <Card title="兔邮画布版本">
++                <Flex vertical gap={16} align="start">
++                    <Typography.Text>当前版本　{info?.current || "读取中"}</Typography.Text>
++                    <Typography.Text>可用版本　{info?.latest || "请检查更新"}</Typography.Text>
++                    <Typography.Text role="status">
++                        {action.error?.message || (status.isError ? "暂时无法连接画布，正在重试" : info && !info.ready ? "请先在旧机安装升级服务" : info?.status)}
++                    </Typography.Text>
++                    <Flex wrap gap={8}>
++                        <Button disabled={!info?.ready || busy} onClick={() => action.mutate("check")}>检查更新</Button>
++                        <Button type="primary" disabled={!info?.ready || busy || !info.latest || info.current === info.latest} onClick={() => action.mutate("upgrade")}>立即升级</Button>
++                    </Flex>
++                    <Typography.Text type="secondary">升级前请保存画布。切换版本时服务会短暂重启。</Typography.Text>
++                    <a href="https://github.com/chasecow030-collab/tuyou-infinite-canvas/tree/studio" target="_blank" rel="noreferrer">兔邮版本源码</a>
++                </Flex>
++            </Card>
++        </main>
++    );
++}
+diff --git a/web/src/components/layout/announcement-banner.tsx b/web/src/components/layout/announcement-banner.tsx
+index be4aa01..d6187c3 100644
+--- a/web/src/components/layout/announcement-banner.tsx
++++ b/web/src/components/layout/announcement-banner.tsx
+@@ -1,94 +1,3 @@
+-"use client";
+-
+-import { useEffect, useRef, useState } from "react";
+-import { Carousel, type GetRef } from "antd";
+-import { Megaphone, X } from "lucide-react";
+-
+-const ANNOUNCEMENTS = [
+-    <><Megaphone />TokenDance X 百亿 Token 补贴，一键登录即可接入，SD 2 Mini 低至 0.09元/秒 <a href="https://tokendance.space/" target="_blank" rel="noopener" className="underline!">查看详情</a></>,
+-    <><Megaphone />无限画布现已支持 RunningHub X ComfyUI 工作流</>,
+-    <><Megaphone />微信交流群现已开放 <a href="https://qr.tdeh.uk/ai" target="_blank" rel="noopener" className="underline!">扫码加入</a></>,
+-    <><Megaphone />选生图、视频 API 前，先用 <a href="https://mozhenzhen.com/go/infinite-canvas" target="_blank" rel="noopener" className="underline!">模真真</a> 免费查真假、比价格</>,
+-];
+-const DISMISSED_KEY = "infinite-canvas:announcement-dismissed";
+-
+ export function AnnouncementBanner() {
+-    const [visible, setVisible] = useState(false);
+-    const [slide, setSlide] = useState({ index: 0, direction: "right" });
+-    const [paused, setPaused] = useState(false);
+-    const carouselRef = useRef<GetRef<typeof Carousel>>(null);
+-
+-    useEffect(() => {
+-        try {
+-            setVisible(localStorage.getItem(DISMISSED_KEY) !== "1");
+-        } catch {
+-            setVisible(true);
+-        }
+-    }, []);
+-
+-    if (!visible || !ANNOUNCEMENTS.length) return null;
+-
+-    return (
+-        <section
+-            aria-label="站点公告"
+-            className="relative min-h-12 w-full shrink-0 bg-sky-100 text-foreground dark:bg-neutral-700"
+-            onMouseEnter={() => setPaused(true)}
+-            onMouseLeave={() => setPaused(false)}
+-            onFocus={() => setPaused(true)}
+-            onBlur={() => setPaused(false)}
+-        >
+-            <Carousel
+-                ref={carouselRef}
+-                autoplay={ANNOUNCEMENTS.length > 1 && !paused}
+-                autoplaySpeed={5000}
+-                effect="fade"
+-                speed={0}
+-                beforeChange={(_, next) => setSlide((current) => current.index === next ? current : { index: next, direction: "right" })}
+-                adaptiveHeight
+-                dots={false}
+-                rootClassName="isolate"
+-            >
+-                {ANNOUNCEMENTS.map((content, index) => (
+-                    <div key={index}>
+-                        <div className={`flex min-h-12 items-center justify-center gap-2 px-12 py-2 text-center text-sm duration-300 in-[.slick-active]:animate-in in-[.slick-active]:fade-in sm:text-base ${slide.direction === "left" ? "in-[.slick-active]:slide-in-from-left-2" : "in-[.slick-active]:slide-in-from-right-2"}`}>
+-                            <span className="min-w-0 break-words font-medium leading-[1.6] [&_a]:whitespace-nowrap [&_svg]:mr-2 [&_svg]:inline-block [&_svg]:size-[18px] [&_svg]:align-middle [&_svg]:-translate-y-[2.5px]">{content}</span>
+-                        </div>
+-                    </div>
+-                ))}
+-            </Carousel>
+-            {ANNOUNCEMENTS.length > 1 && (
+-                <div aria-label="选择公告" className="group/indicators absolute bottom-px left-1/2 flex max-w-40 -translate-x-1/2">
+-                    {ANNOUNCEMENTS.map((_, index) => (
+-                        <button
+-                            key={index}
+-                            type="button"
+-                            aria-label={`显示第 ${index + 1} 条公告`}
+-                            aria-current={slide.index === index ? true : undefined}
+-                            className={`group/item flex h-2.5 shrink cursor-pointer items-end justify-center rounded-sm px-1 pb-0.5 transition-[width] duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${slide.index === index ? "w-9" : "w-5"}`}
+-                            onClick={() => {
+-                                if (index === slide.index) return;
+-                                setSlide({ index, direction: index < slide.index ? "left" : "right" });
+-                                carouselRef.current?.goTo(index);
+-                            }}
+-                        >
+-                            <span className={`h-0.5 w-full rounded-full transition-[height,background-color] duration-150 group-hover/indicators:h-1.5 ${slide.index === index ? "bg-foreground" : "bg-foreground/20 group-hover/item:bg-foreground/50"}`} />
+-                        </button>
+-                    ))}
+-                </div>
+-            )}
+-            <button
+-                type="button"
+-                aria-label="关闭公告"
+-                className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer rounded-md p-1.5 hover:bg-foreground/10 sm:right-4"
+-                onClick={() => {
+-                    setVisible(false);
+-                    try {
+-                        localStorage.setItem(DISMISSED_KEY, "1");
+-                    } catch {}
+-                }}
+-            >
+-                <X className="size-4" />
+-            </button>
+-        </section>
+-    );
++    return null;
+ }
+diff --git a/web/src/services/api/studio-update.ts b/web/src/services/api/studio-update.ts
+new file mode 100644
+index 0000000..3dcc1b1
+--- /dev/null
++++ b/web/src/services/api/studio-update.ts
+@@ -0,0 +1,12 @@
++import { apiGet, apiPost } from "./request";
++
++type UpdateStatus = { ready: boolean; current: string; latest: string; status: string };
++const url = "/api/admin/studio-update";
++
++export function fetchUpdateStatus(token: string) {
++    return apiGet<UpdateStatus>(url, undefined, token);
++}
++
++export function requestUpdate(token: string, action: "check" | "upgrade") {
++    return apiPost<boolean>(url + "?action=" + action, {}, token);
++}
