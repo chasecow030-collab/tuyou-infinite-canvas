@@ -20,6 +20,27 @@ export const modelChannelProtocolOptions = modelChannelProtocols.map(({ value, l
 export const modelChannelDefaultBaseUrls = Object.fromEntries(modelChannelProtocols.map(({ value, baseUrl }) => [value, baseUrl])) as Record<ModelChannelProtocol, string>;
 export const modelChannelApiKeyUrls = Object.fromEntries(modelChannelProtocols.flatMap((protocol) => "apiKeyUrl" in protocol ? [[protocol.value, protocol.apiKeyUrl]] : [])) as Partial<Record<ModelChannelProtocol, string>>;
 
+export const tuyouBaseUrl = "https://tuyou.ai";
+
+// The key's Sub2API group selects the upstream. The protocol selects the canvas request format.
+export const tuyouChannels = [
+    { value: "openai", label: "OpenAI", protocol: "openai" },
+    { value: "anthropic", label: "Claude", protocol: "openai" },
+    { value: "gemini", label: "Gemini", protocol: "gemini" },
+    { value: "grok", label: "Grok", protocol: "grok2api" },
+    { value: "deepseek", label: "DeepSeek", protocol: "openai" },
+    { value: "kimi", label: "Kimi", protocol: "openai" },
+    { value: "zhipu", label: "智谱 GLM", protocol: "openai" },
+    { value: "minimax", label: "MiniMax", protocol: "openai" },
+    { value: "antigravity", label: "Antigravity · Gemini", protocol: "gemini" },
+    { value: "opencode", label: "OpenCode", protocol: "openai" },
+    { value: "commandcode", label: "Command Code", protocol: "openai" },
+    { value: "cline", label: "Cline", protocol: "openai" },
+    { value: "composite", label: "组合分组 · OpenAI 兼容", protocol: "openai" },
+] as const satisfies ReadonlyArray<{ value: string; label: string; protocol: ModelChannelProtocol }>;
+
+export type TuyouPlatform = (typeof tuyouChannels)[number]["value"];
+
 export const tokenDanceAppUrl = "https://infinite-canvas";
 
 export function modelChannelAttributionHeaders(protocol: string) {
