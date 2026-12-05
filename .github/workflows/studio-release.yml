@@ -1,0 +1,133 @@
+name: Publish Tuyou Studio
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/studio-release.yml']
+concurrency:
+  group: studio-release
+  cancel-in-progress: false
+permissions:
+  contents: read
+env:
+  TAG: studio-r${{ github.run_number }}
+  REGISTRY: ghcr.io/chasecow030-collab/tuyou-infinite-canvas
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      revision: ${{ steps.resolve.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: resolve
+        name: Resolve production source
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git show-ref --verify --quiet refs/remotes/origin/studio; then
+            revision=$(git rev-parse refs/remotes/origin/studio)
+          else
+            cp studio-bootstrap.patch "$RUNNER_TEMP/bootstrap.patch"
+            cp studio-updater.py "$RUNNER_TEMP/studio-updater.py"
+            git switch -c studio 527e358e764140eb2f1069502c3a4b652748e204
+            git apply --index "$RUNNER_TEMP/bootstrap.patch"
+            cp "$RUNNER_TEMP/studio-updater.py" studio-updater.py
+            git add studio-updater.py
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Add Tuyou Studio admin updates and remove the announcement carousel'
+            git push origin HEAD:refs/heads/studio
+            revision=$(git rev-parse HEAD)
+          fi
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+  build:
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      ARCH: ${{ matrix.arch }}
+      REV: ${{ needs.source.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.source.outputs.revision }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: ${{ env.REGISTRY }}:${{ env.TAG }}-${{ matrix.arch }}
+          build-args: TUYOU_BUILD=${{ env.TAG }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/chasecow030-collab/tuyou-infinite-canvas
+            org.opencontainers.image.revision=${{ needs.source.outputs.revision }}
+          cache-from: type=gha,scope=tuyou-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=tuyou-${{ matrix.arch }}
+      - name: Test image and record checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="$REGISTRY:$TAG-$ARCH"
+          docker run -d --name studio-smoke -p 127.0.0.1:8796:3000 -e ADMIN_PASSWORD="$(openssl rand -hex 24)" -e JWT_SECRET="$(openssl rand -hex 32)" "$image"
+          trap 'docker rm -f studio-smoke >/dev/null' EXIT
+          for i in {1..60}; do
+            if [ "$(curl -fsS --max-time 3 http://127.0.0.1:8796/api/health || true)" = ok ]; then break; fi
+            sleep 2
+          done
+          test "$(curl -fsS http://127.0.0.1:8796/api/health)" = ok
+          curl -fsSL http://127.0.0.1:8796/ >/dev/null
+          test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8796/api/admin/studio-update)" = 401
+          test "$(docker exec studio-smoke printenv TUYOU_BUILD)" = "$TAG"
+          python3 -m py_compile studio-updater.py
+          docker save "$image" | gzip -1 > "$RUNNER_TEMP/$ARCH.tar.gz"
+          sha=$(sha256sum "$RUNNER_TEMP/$ARCH.tar.gz" | cut -d' ' -f1)
+          id=$(docker image inspect -f '{{.Id}}' "$image")
+          jq -n --arg version "$TAG" --arg id "$id" --arg sha256 "$sha" '{version:$version,id:$id,sha256:$sha256}' > "$RUNNER_TEMP/$ARCH.json"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - run: docker push "$REGISTRY:$TAG-$ARCH"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/${{ matrix.arch }}.tar.gz
+            ${{ runner.temp }}/${{ matrix.arch }}.json
+          compression-level: 0
+          retention-days: 1
+  publish:
+    needs: [source, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.source.outputs.revision }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: image-*
+          merge-multiple: true
+          path: release
+      - name: Publish tested release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REV: ${{ needs.source.outputs.revision }}
+        run: |
+          gh release create "$TAG" --target "$REV" --title "兔邮画布 $TAG" --notes "管理员可在画布后台的「版本升级」页面安装本版本。" --latest studio-updater.py release/*
