@@ -4,7 +4,7 @@ import { useMemo } from "react";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
-import { directAIProviderForProtocol, isWorkflowProtocol, type DirectAIProvider, type ModelChannelProtocol } from "@/lib/model-channel";
+import { directAIProviderForProtocol, isWorkflowProtocol, tuyouBaseUrl, type TuyouPlatform, type DirectAIProvider, type ModelChannelProtocol } from "@/lib/model-channel";
 import type { WorkflowRef, WorkflowSummary } from "@/lib/workflow-channel";
 import { apiGet } from "@/services/api/request";
 import type { AdminPublicSettings } from "@/services/api/admin";
@@ -13,6 +13,7 @@ import { useUserStore } from "@/stores/use-user-store";
 export type LocalModelChannel = {
     id: string;
     protocol: ModelChannelProtocol;
+    tuyouPlatform?: TuyouPlatform;
     name: string;
     baseUrl: string;
     apiKey: string;
@@ -114,7 +115,7 @@ export type ModelCapabilities = Partial<Record<string, ModelCapability>>;
 
 export const defaultConfig: AiConfig = {
     channelMode: "local",
-    baseUrl: "https://api.openai.com",
+    baseUrl: tuyouBaseUrl,
     apiKey: "",
     model: "gpt-image-2",
     imageModel: "gpt-image-2",
@@ -533,13 +534,19 @@ function normalizeVersionedBaseUrl(baseUrl: string) {
     }
 }
 
+function localBaseUrl(channel: Partial<Pick<LocalModelChannel, "apiKey" | "models" | "baseUrl" | "protocol">>) {
+    const unusedOpenAIDefault = (!channel.protocol || channel.protocol === "openai") && channel.baseUrl === "https://api.openai.com" && !channel.apiKey && !channel.models?.length;
+    return unusedOpenAIDefault ? tuyouBaseUrl : channel.baseUrl || "";
+}
+
 export function normalizeLocalChannels(config: Partial<AiConfig>): LocalModelChannel[] {
     const channels = Array.isArray(config.localChannels) ? config.localChannels : [];
     const normalized: LocalModelChannel[] = channels.map((channel, index) => ({
         id: channel.id || `local-${index + 1}`,
         protocol: channel.protocol || "openai",
+        tuyouPlatform: channel.tuyouPlatform,
         name: typeof channel.name === "string" ? channel.name : `本地渠道 ${index + 1}`,
-        baseUrl: channel.baseUrl || "",
+        baseUrl: localBaseUrl(channel),
         apiKey: channel.apiKey || "",
         models: Array.isArray(channel.models) ? channel.models.filter(Boolean) : [],
         modelCapabilities: channel.modelCapabilities || {},
@@ -552,7 +559,7 @@ export function normalizeLocalChannels(config: Partial<AiConfig>): LocalModelCha
         } : {}),
     }));
     if (!normalized.length) {
-        normalized.push({ id: "local-default", protocol: "openai", name: "本地直连", baseUrl: config.baseUrl || defaultConfig.baseUrl, apiKey: config.apiKey || "", models: Array.isArray(config.models) ? config.models.filter(Boolean) : [] });
+        normalized.push({ id: "local-default", protocol: "openai", name: "本地直连", baseUrl: localBaseUrl({ ...config, protocol: "openai" }) || defaultConfig.baseUrl, apiKey: config.apiKey || "", models: Array.isArray(config.models) ? config.models.filter(Boolean) : [] });
     }
     return normalized;
 }
