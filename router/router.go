@@ -139,6 +139,8 @@ func New() *gin.Engine {
 	api.POST("/admin/login", gin.WrapF(handler.AdminLogin))
 
 	admin := api.Group("/admin", middleware.AdminAuth)
+	admin.GET("/studio-update", gin.WrapF(handler.StudioUpdateStatus))
+	admin.POST("/studio-update", gin.WrapF(handler.StudioUpdateRequest))
 	admin.GET("/users", gin.WrapF(handler.AdminUsers))
 	admin.POST("/users", gin.WrapF(handler.AdminSaveUser))
 	admin.POST("/users/:id/credits", func(c *gin.Context) {

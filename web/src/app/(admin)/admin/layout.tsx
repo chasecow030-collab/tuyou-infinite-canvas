@@ -19,6 +19,7 @@ const adminMenus = [
     { key: "/admin/skills", icon: <ToolOutlined />, label: "Skill 管理" },
     { key: "/admin/assets", icon: <PictureOutlined />, label: "素材库" },
     { key: "/admin/settings", icon: <SettingOutlined />, label: "系统设置" },
+    { key: "/admin/update", icon: <ToolOutlined />, label: "版本升级" },
 ];
 
 export default function AdminLayout({ children }: { children: ReactNode }) {
@@ -43,7 +44,7 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
                   ? "/admin/credit-logs"
                   : pathname.startsWith("/admin/users")
                     ? "/admin/users"
-                    : "";
+                    : pathname === "/admin/update" ? pathname : "";
     const pageTitle = pathname.startsWith("/admin/settings") ? "系统设置" : pathname.startsWith("/admin/assets") ? "素材库管理" : pathname.startsWith("/admin/skills") ? "Skill 管理" : pathname.startsWith("/admin/prompts") ? "提示词管理" : pathname.startsWith("/admin/ai-logs") ? "AI 日志" : pathname.startsWith("/admin/credit-logs") ? "算力点日志" : "用户管理";
 
     useEffect(() => {
@@ -102,7 +103,7 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
                     style={{ display: "flex", alignItems: "center", justifyContent: "space-between", height: adminLayoutStyle.headerHeight, padding: "0 24px", background: antToken.colorBgContainer, borderBottom: `1px solid ${antToken.colorBorder}` }}
                 >
                     <Typography.Title level={5} style={{ margin: 0 }}>
-                        {pageTitle}
+                        {pathname === "/admin/update" ? "版本升级" : pageTitle}
                     </Typography.Title>
                     <Flex align="center" gap={4}>
                         <UserStatusActions showConfig={false} />

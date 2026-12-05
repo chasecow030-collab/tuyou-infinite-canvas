@@ -50,6 +50,8 @@ RUN set -- $(awk -v target="linux/$TARGETARCH" '$1 == target { print $2, $3, $4;
 
 # 运行镜像：Next.js 对外监听 3000，Go 只在容器内部监听 8080。
 FROM node:22-bookworm-slim
+ARG TUYOU_BUILD=dev
+ENV TUYOU_BUILD=$TUYOU_BUILD
 
 WORKDIR /app
 COPY VERSION /app/VERSION
