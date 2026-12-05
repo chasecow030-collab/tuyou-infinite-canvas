@@ -20,7 +20,7 @@ import { geminiTtsVoiceOptions, normalizeGeminiTtsVoice } from "@/lib/gemini-tts
 import { isMiniMaxTtsConfig, miniMaxTtsFormatOptions, normalizeMiniMaxTtsFormat, normalizeMiniMaxTtsSpeed, normalizeMiniMaxTtsVoice } from "@/lib/minimax-tts";
 import { miniMaxTtsVoiceOptions } from "@/lib/minimax-tts-voices";
 import { isMimoPresetTtsModel, isMimoTtsModel, isMimoVoiceCloneModel, isMimoVoiceDesignModel, mimoTtsFormatOptions, mimoTtsVoiceOptions } from "@/lib/mimo-tts";
-import { isWorkflowProtocol, modelChannelApiKeyUrls, modelChannelDefaultBaseUrls, modelChannelProtocolOptions } from "@/lib/model-channel";
+import { isWorkflowProtocol, modelChannelApiKeyUrls, tuyouBaseUrl, tuyouChannels } from "@/lib/model-channel";
 import { startTokenDanceOAuth } from "@/lib/tokendance-oauth";
 import type { WorkflowChannelData, WorkflowEntry } from "@/lib/workflow-channel";
 import { listWorkflowChannels, readWorkflowChannel, replaceWorkflowChannels, saveWorkflowChannel } from "@/services/workflow-channel-storage";
@@ -296,7 +296,7 @@ export function AppConfigModal() {
     };
 
     const addLocalChannel = () => {
-        updateLocalChannels([...normalizeLocalChannels(config), { id: "local-" + Date.now(), protocol: "openai", name: "新渠道", baseUrl: modelChannelDefaultBaseUrls.openai, apiKey: "", models: [] }]);
+        updateLocalChannels([...normalizeLocalChannels(config), { id: "local-" + Date.now(), protocol: "openai", name: "新渠道", baseUrl: tuyouBaseUrl, apiKey: "", models: [] }]);
     };
 
     const removeLocalChannel = (id: string) => {
@@ -464,7 +464,7 @@ export function AppConfigModal() {
                                 <div className="flex items-center justify-between gap-3">
                                     <div>
                                         <div className="text-sm font-medium">本地模型渠道</div>
-                                        <div className="mt-1 text-xs text-stone-500">可为生图、视频、文本、音频分别选择不同渠道的模型。</div>
+                                        <div className="mt-1 text-xs text-stone-500">选择兔邮密钥绑定的分组平台，再拉取该分组可用的模型。</div>
                                     </div>
                                     <Button size="small" onClick={addLocalChannel}>
                                         新增渠道
@@ -475,9 +475,21 @@ export function AppConfigModal() {
                                         <div className="grid gap-2 md:grid-cols-[130px_150px_minmax(0,1fr)_minmax(0,1fr)_auto]">
                                             <Input value={channel.name} placeholder="渠道名称" onChange={(event) => patchLocalChannel(channel.id, { name: event.target.value })} />
                                             <Select
-                                                value={channel.protocol}
-                                                options={modelChannelProtocolOptions}
-                                                onChange={(protocol: LocalModelChannel["protocol"]) => patchLocalChannel(channel.id, { protocol, baseUrl: modelChannelDefaultBaseUrls[protocol] })}
+                                                aria-label="Sub2API 渠道"
+                                                value={channel.tuyouPlatform || (channel.protocol === "grok2api" ? "grok" : channel.protocol === "openai" || channel.protocol === "gemini" ? channel.protocol : `legacy-${channel.protocol}`)}
+                                                options={[
+                                                    ...tuyouChannels,
+                                                    ...(!channel.tuyouPlatform && !["openai", "gemini", "grok2api"].includes(channel.protocol)
+                                                        ? [{ value: `legacy-${channel.protocol}`, label: `原配置 · ${channel.protocol}`, disabled: true }]
+                                                        : []),
+                                                ]}
+                                                onChange={(value: string) => {
+                                                    const preset = tuyouChannels.find((item) => item.value === value);
+                                                    if (!preset) return;
+                                                    // A configured endpoint and key belong together.
+                                                    const baseUrl = channel.apiKey.trim() ? channel.baseUrl : tuyouBaseUrl;
+                                                    patchLocalChannel(channel.id, { tuyouPlatform: preset.value, protocol: preset.protocol, baseUrl, models: [], modelCapabilities: {} });
+                                                }}
                                             />
                                             {isWorkflowProtocol(channel.protocol) ? <div className="flex h-8 items-center justify-center rounded-md border border-dashed border-[var(--ant-color-border)] px-3 text-xs text-[var(--ant-color-text-secondary)] md:col-span-2">连接信息和工作流在「选择」里配置</div> : <><Input value={channel.baseUrl} placeholder="Base URL" onChange={(event) => patchLocalChannel(channel.id, { baseUrl: event.target.value })} /><Input.Password value={channel.apiKey} placeholder="API Key" onChange={(event) => patchLocalChannel(channel.id, { apiKey: event.target.value })} /></>}
                                             <div className="relative flex flex-wrap gap-2 md:flex-nowrap">
