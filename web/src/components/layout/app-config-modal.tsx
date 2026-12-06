@@ -61,6 +61,8 @@ const WorkflowChannelPane = dynamic(() => import("@/components/workflow/workflow
 export function AppConfigModal() {
     const { message } = App.useApp();
     const [loadingModels, setLoadingModels] = useState(false);
+    const [keyDraft, setKeyDraft] = useState<string>();
+    const [connecting, setConnecting] = useState(false);
     const [savingConfig, setSavingConfig] = useState(false);
     const [modelSelectChannelId, setModelSelectChannelId] = useState("");
     const [parameterTranslation, setParameterTranslation] = useState<string>();
@@ -99,6 +101,43 @@ export function AppConfigModal() {
     const miniMaxTts = isMiniMaxTtsConfig(audioConfig, config.audioModel);
     const officialMiniMaxTts = miniMaxTts && channelProtocolForConfig(audioConfig) === "minimax";
     const modelSelectChannel = normalizeLocalChannels(config).find((channel) => channel.id === modelSelectChannelId);
+    const quickChannel = normalizeLocalChannels(config).find((channel) => channel.protocol === "openai" && (!channel.tuyouPlatform || channel.tuyouPlatform === "openai") && isTuyouBaseUrl(channel.baseUrl));
+    const quickKey = keyDraft ?? quickChannel?.apiKey ?? "";
+
+    useEffect(() => setKeyDraft(undefined), [isConfigOpen, user?.id]);
+
+    const connectTuyou = async () => {
+        const apiKey = quickKey.trim();
+        if (!apiKey || connecting) return;
+        const channel: LocalModelChannel = {
+            ...quickChannel,
+            id: quickChannel?.id ?? crypto.randomUUID(),
+            name: quickChannel?.name && quickChannel.name !== "本地直连" ? quickChannel.name : "兔邮",
+            protocol: "openai",
+            baseUrl: tuyouBaseUrl,
+            tuyouRelay: true,
+            apiKey,
+            models: quickChannel?.models ?? [],
+        };
+        setConnecting(true);
+        try {
+            const models = uniqueModels(await fetchImageModels(configForLocalChannel(config, channel)));
+            if (useUserStore.getState().user?.id !== user?.id || useConfigStore.getState().config !== config || !useConfigStore.getState().isConfigOpen) return;
+            if (!models.length) {
+                message.warning("这把 Key 没有返回模型，请检查兔邮密钥绑定的分组");
+                return;
+            }
+            const channels = normalizeLocalChannels(config);
+            const connected = { ...channel, models };
+            updateLocalChannels(quickChannel ? channels.map((item) => item.id === channel.id ? connected : item) : [...channels, connected]);
+            setKeyDraft(undefined);
+            message.success(`已连接兔邮，已获取 ${models.length} 个模型`);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "连接失败，请检查兔邮 API Key 后重试");
+        } finally {
+            setConnecting(false);
+        }
+    };
 
     useEffect(() => {
         setParameterTranslation(undefined);
@@ -212,7 +251,7 @@ export function AppConfigModal() {
             normalizeLocalChannels(config)
                 .filter((channel) => !isWorkflowProtocol(channel.protocol))
                 .some((channel) => !channel.baseUrl.trim() || !channel.apiKey.trim());
-        const modelIncomplete = !modelConfig.imageModel.trim() || !modelConfig.videoModel.trim() || !modelConfig.textModel.trim();
+        const modelIncomplete = ![modelConfig.imageModel, modelConfig.videoModel, modelConfig.textModel, modelConfig.audioModel].some((model) => model?.trim());
         if (userStorage.enabled && userWebDAVStorage.enabled) {
             message.error("S3/R2 与 WebDAV 不能同时启用");
             return;
@@ -476,7 +515,7 @@ export function AppConfigModal() {
                 onCancel={() => setConfigDialogOpen(false)}
                 styles={{ body: { maxHeight: "72vh", overflowY: "auto", paddingRight: 18 } }}
                 footer={
-                    <Button type="primary" loading={savingConfig} onClick={() => void finishConfig()}>
+                    <Button type="primary" disabled={connecting || (effectiveMode === "local" && keyDraft !== undefined && keyDraft !== (quickChannel?.apiKey ?? ""))} loading={savingConfig} onClick={() => void finishConfig()}>
                         完成
                     </Button>
                 }
@@ -499,6 +538,19 @@ export function AppConfigModal() {
                         ) : null}
                         {effectiveMode === "local" ? (
                             <>
+                                <section className="mb-4 space-y-3">
+                                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                                        <label htmlFor="tuyou-default-key" className="font-medium">兔邮 API Key</label>
+                                        <a href="https://tuyou.ai/keys" target="_blank" rel="noopener noreferrer">获取兔邮 Key ↗</a>
+                                    </div>
+                                    <div className="flex flex-wrap gap-2">
+                                        <Input.Password id="tuyou-default-key" className="min-w-48 flex-1" autoComplete="off" placeholder="粘贴你的兔邮 API Key" value={quickKey} disabled={connecting} onChange={(event) => setKeyDraft(event.target.value)} onPressEnter={(event) => { event.preventDefault(); void connectTuyou(); }} />
+                                        <Button type="primary" loading={connecting} disabled={!quickKey.trim()} onClick={() => void connectTuyou()}>连接并获取模型</Button>
+                                    </div>
+                                    <p className="m-0 text-xs text-stone-500">画布通过 tuyou.ai 连接密钥所属分组。{quickChannel?.tuyouRelay && quickChannel.models.length ? `已保存 ${quickChannel.models.length} 个模型。` : ""}</p>
+                                </section>
+                                <details className="mb-5">
+                                    <summary className="mb-3 cursor-pointer text-sm">高级渠道设置</summary>
                                 <div className="mb-5 space-y-3 rounded-lg border border-stone-200 p-3 dark:border-stone-800">
                                     <div className="flex items-center justify-between gap-3">
                                         <div>
@@ -585,6 +637,7 @@ export function AppConfigModal() {
                                         </Button>
                                     </div>
                                 </div>
+                                </details>
                             </>
                         ) : (
                             <div className="mb-5 rounded-lg border border-stone-200 p-3 text-sm text-stone-500 dark:border-stone-800">
