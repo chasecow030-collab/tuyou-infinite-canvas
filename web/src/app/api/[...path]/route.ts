@@ -1,5 +1,7 @@
 import type { NextRequest } from "next/server";
 
+import { relayTuyou } from "./tuyou";
+
 export const runtime = "nodejs";
 export const maxDuration = 300;
 
@@ -28,6 +30,7 @@ function responseHeaders(response: Response) {
 
 async function proxy(request: NextRequest, context: RouteContext) {
     const { path } = await context.params;
+    if (path[0] === "tuyou") return relayTuyou(request, path.slice(1));
     const apiBaseUrl = process.env.API_BASE_URL || "http://127.0.0.1:8080";
     const target = `${apiBaseUrl.replace(/\/$/, "")}/api/${path.map(encodeURIComponent).join("/")}${request.nextUrl.search}`;
     const hasBody = request.method !== "GET" && request.method !== "HEAD";
